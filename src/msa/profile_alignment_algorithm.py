@@ -17,42 +17,41 @@ def align(string_a: str | Sequence[str], lang_a: str, string_b: str | Sequence[s
 
 
 def align_profiles(profile_a: Profile, profile_b: Profile, free_start_gaps: bool, free_end_gaps: bool,
-                   custom_params: ScoringParams | None = None, lexstat_model: GlobalLexstatModel | None = None) \
+                   custom_params: ScoringParams | None = None, lexstat_model: GlobalLexstatModel | None = None,
+                   op_counter=None) \
         -> tuple[Profile, float, float, ScoreMatrix, TracebackMatrix]:
     scorer = profile_scores.ProfileScorer(custom_params, lexstat_model)
 
     # reserve a DP origin without mutating profiles or consuming a real gap column
     profile_a = Profile({row_id: ["-"] + row for row_id, row in profile_a.rows.items()}, profile_a.row_languages)
     profile_b = Profile({row_id: ["-"] + row for row_id, row in profile_b.rows.items()}, profile_b.row_languages)
-    score_matrix, trace_matrix = init_matrix(max(1, profile_a.width), max(1, profile_b.width), free_start_gaps, scorer)
-    for i in range(1, len(score_matrix)):
-        if not free_start_gaps:
+    score_matrix, trace_matrix = init_matrix(max(1, profile_a.width), max(1, profile_b.width))
+    if not free_start_gaps:
+        gap_b = {row_id: "-" for row_id in profile_b.rows}
+        for i in range(1, len(score_matrix)):
             score_matrix[i][0] = score_matrix[i - 1][0] + scorer.calculate_gap(
-                profile_a.get_column(i), {row_id: "-" for row_id in profile_b.rows})
-    for j in range(1, len(score_matrix[0])):
-        if not free_start_gaps:
+                profile_a.get_column(i), gap_b)
+        gap_a = {row_id: "-" for row_id in profile_a.rows}
+        for j in range(1, len(score_matrix[0])):
             score_matrix[0][j] = score_matrix[0][j - 1] + scorer.calculate_gap(
-                profile_b.get_column(j), {row_id: "-" for row_id in profile_a.rows})
+                profile_b.get_column(j), gap_a)
 
     score_matrix, trace_matrix = fill_alignment(profile_a, profile_b, score_matrix, trace_matrix, scorer)
     abs_final_score, end_cutoff_i, end_cutoff_j = get_final_absolute_score(free_end_gaps, score_matrix)
     rel_final_score = get_relative_score(abs_final_score, profile_a, profile_b, scorer)
-    merged_profile = build_new_profile(trace_matrix, profile_a, profile_b, end_cutoff_i, end_cutoff_j, scorer)
+    merged_profile = build_new_profile(
+        trace_matrix, profile_a, profile_b, end_cutoff_i, end_cutoff_j, scorer, op_counter
+    )
     return merged_profile, abs_final_score, rel_final_score, score_matrix, trace_matrix
 
 
-def init_matrix(rows: int, columns: int, free_start_gaps: bool, scorer: profile_scores.ProfileScorer) \
-        -> tuple[ScoreMatrix, TracebackMatrix]:
+def init_matrix(rows: int, columns: int) -> tuple[ScoreMatrix, TracebackMatrix]:
     score_matrix = [[0.0 for _ in range(columns)] for _ in range(rows)]
     trace_matrix = [["/" for _ in range(columns)] for _ in range(rows)]
     ops = CONFIG['operations']
     for j in range(1, columns):
-        if not free_start_gaps:
-            score_matrix[0][j] = j * scorer.params.gap
         trace_matrix[0][j] = ops['insertion']
     for i in range(1, rows):
-        if not free_start_gaps:
-            score_matrix[i][0] = i * scorer.params.gap
         trace_matrix[i][0] = ops['deletion']
     return score_matrix, trace_matrix
 
@@ -89,9 +88,27 @@ def get_relative_score(raw_score: float, profile1: Profile, profile2: Profile,
     return max(0.0, min(1.0, raw_score / max_possible_score))
 
 
+def _decode_trace_op(op: str, ops: dict[str, str]) -> tuple[str, int, int, int]:
+    if op == ops['match']:
+        return "match", 1, 1, 0
+    if op == ops['deletion']:
+        return "deletion", 1, 0, 0
+    if op == ops['insertion']:
+        return "insertion", 0, 1, 0
+    if op == ops['contraction']:
+        return "contraction", 2, 1, 0
+    if op == ops['expansion']:
+        return "expansion", 1, 2, 0
+    prefix = ops['metathesis'] + "_"
+    if op.startswith(prefix):
+        length = 2 * int(op.split("_", 1)[1])
+        return "metathesis", length, length, length
+    raise ValueError(f"unknown traceback operation: {op}")
+
+
 def build_new_profile(traceback_matrix: TracebackMatrix, profile1: Profile, profile2: Profile,
                       end_i: int | None = None, end_j: int | None = None,
-                      scorer: profile_scores.ProfileScorer | None = None) -> Profile:
+                      scorer: profile_scores.ProfileScorer | None = None, op_counter=None) -> Profile:
     ops = CONFIG['operations']
     scorer = scorer or profile_scores.ProfileScorer()
     rows = list(profile1.rows)
@@ -111,53 +128,62 @@ def build_new_profile(traceback_matrix: TracebackMatrix, profile1: Profile, prof
     languages.update({right_ids[row_id]: language for row_id, language in profile2.row_languages.items()})
     result = Profile.empty(rows, languages)
 
-    def column(i: int | None, j: int | None) -> dict[str, str]:
-        left = profile1.get_column(i) if i is not None else {row_id: "-" for row_id in profile1.rows}
-        right = profile2.get_column(j) if j is not None else {row_id: "-" for row_id in profile2.rows}
-        return {**left, **{right_ids[row_id]: token for row_id, token in right.items()}}
+    left_gap = {row_id: "-" for row_id in profile1.rows}
+    right_gap_mapped = {right_ids[row_id]: "-" for row_id in profile2.rows}
 
-    current_i = len(traceback_matrix) - 1 if end_i is None else end_i
-    current_j = len(traceback_matrix[0]) - 1 if end_j is None else end_j
+    def column(i: int | None, j: int | None) -> dict[str, str]:
+        left = profile1.get_column(i) if i is not None else left_gap
+        if j is not None:
+            right = {right_ids[row_id]: token for row_id, token in profile2.get_column(j).items()}
+        else:
+            right = right_gap_mapped
+        return {**left, **right}
+
+    def count(name: str) -> None:
+        if op_counter is not None:
+            op_counter[name] += 1
+
+    end_i = len(traceback_matrix) - 1 if end_i is None else end_i
+    end_j = len(traceback_matrix[0]) - 1 if end_j is None else end_j
+    current_i, current_j = end_i, end_j
     columns = []
     while current_i > 0 or current_j > 0:
-        current_op = traceback_matrix[current_i][current_j]
-        if current_op == ops['match']:
+        kind, di, dj, length = _decode_trace_op(traceback_matrix[current_i][current_j], ops)
+        if kind == "match":
+            count("Match")
             columns.append(column(current_i, current_j))
-            current_i -= 1
-            current_j -= 1
-        elif current_op == ops['deletion']:
+        elif kind == "deletion":
+            count("Deletion")
             columns.append(column(current_i, None))
-            current_i -= 1
-        elif current_op == ops['insertion']:
+        elif kind == "insertion":
+            count("Insertion")
             columns.append(column(None, current_j))
-            current_j -= 1
-        elif current_op == ops['contraction']:
+        elif kind == "contraction":
+            count("Contraction")
             anchor_first = scorer.compare_columns(profile1, current_i - 1, profile2, current_j) >= \
                            scorer.compare_columns(profile1, current_i, profile2, current_j)
             columns.extend([column(current_i, None if anchor_first else current_j),
                             column(current_i - 1, current_j if anchor_first else None)])
-            current_i -= 2
-            current_j -= 1
-        elif current_op == ops['expansion']:
+        elif kind == "expansion":
+            count("Expansion")
             anchor_first = scorer.compare_columns(profile1, current_i, profile2, current_j - 1) >= \
                            scorer.compare_columns(profile1, current_i, profile2, current_j)
             columns.extend([column(None if anchor_first else current_i, current_j),
                             column(current_i if anchor_first else None, current_j - 1)])
-            current_i -= 1
-            current_j -= 2
-        elif current_op.startswith(ops['metathesis'] + "_"):
-            length = 2 * int(current_op.split("_")[1])
+        elif kind == "metathesis":
+            count("Metathesis")
             columns.extend(column(current_i - k, current_j - k) for k in range(length))
-            current_i -= length
-            current_j -= length
-        else:
-            raise ValueError(f"unknown traceback operation: {current_op}")
+        current_i -= di
+        current_j -= dj
+
     for mapped_tokens in reversed(columns):
         result.append_column([mapped_tokens[row_id] for row_id in rows])
-    for i in range((end_i if end_i is not None else len(traceback_matrix) - 1) + 1, len(traceback_matrix)):
+    for i in range(end_i + 1, len(traceback_matrix)):
+        count("Deletion")
         mapped_tokens = column(i, None)
         result.append_column([mapped_tokens[row_id] for row_id in rows])
-    for j in range((end_j if end_j is not None else len(traceback_matrix[0]) - 1) + 1, len(traceback_matrix[0])):
+    for j in range(end_j + 1, len(traceback_matrix[0])):
+        count("Insertion")
         mapped_tokens = column(None, j)
         result.append_column([mapped_tokens[row_id] for row_id in rows])
     return result
@@ -171,28 +197,21 @@ def get_matched_seqs(traceback: TracebackMatrix, seq1: str | Sequence[str], seq2
     ops = CONFIG['operations']
     pairs = []
     while i > 0 or j > 0:
-        op = traceback[i][j]
-        if op == ops['match']:
+        kind, di, dj, length = _decode_trace_op(traceback[i][j], ops)
+        if kind == "match":
             pairs.append((seq1[i], seq2[j]))
-            i, j = i - 1, j - 1
-        elif op == ops['deletion']:
+        elif kind == "deletion":
             pairs.append((seq1[i], "-"))
-            i -= 1
-        elif op == ops['insertion']:
+        elif kind == "insertion":
             pairs.append(("-", seq2[j]))
-            j -= 1
-        elif op == ops['contraction']:
+        elif kind == "contraction":
             pairs.append((seq1[i - 1:i + 1], seq2[j]))
-            i, j = i - 2, j - 1
-        elif op == ops['expansion']:
+        elif kind == "expansion":
             pairs.append((seq1[i], seq2[j - 1:j + 1]))
-            i, j = i - 1, j - 2
-        elif op.startswith(ops['metathesis'] + "_"):
-            length = 2 * int(op.split("_")[1])
+        elif kind == "metathesis":
             pairs.append((seq1[i - length + 1:i + 1], seq2[j - length + 1:j + 1]))
-            i, j = i - length, j - length
-        else:
-            raise ValueError(f"unknown traceback operation: {op}")
+        i -= di
+        j -= dj
     return list(reversed(pairs))
 
 

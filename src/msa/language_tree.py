@@ -1,4 +1,5 @@
 import random
+from collections import Counter
 from itertools import combinations
 
 import pandas as pd
@@ -24,7 +25,8 @@ def build(
     concepts: list[str],
     load_from_cache: bool = True,
     store_to_cache: bool = False,
-) -> tuple[list[Profile], TreeNode]:
+    collect_operation_counts: bool = False,
+) -> tuple[list[Profile], TreeNode] | tuple[list[Profile], TreeNode, dict[str, dict[str, int]]]:
     lexstat_model = build_lexstat_matrices(cldf, load_from_cache, store_to_cache)
     lang_dist = build_language_distance_matrix(
         cldf, lexstat_model, False, load_from_cache, store_to_cache
@@ -33,10 +35,16 @@ def build(
     tree = neighbor_joining.build_tree_nj(lang_dist)
 
     profiles = []
+    operation_counts = {}
 
     for concept in concepts:
-        profiles.append(get_profile(tree, cldf, lexstat_model, concept))
+        profile, counts = get_profile(tree, cldf, lexstat_model, concept, collect_operation_counts)
+        profiles.append(profile)
+        if collect_operation_counts:
+            operation_counts[concept] = dict(counts)
 
+    if collect_operation_counts:
+        return profiles, tree, operation_counts
     return profiles, tree
 
 def build_lexstat_matrices(
@@ -214,19 +222,26 @@ def _calculate_language_pair_distance(
 
     return accu_dist / count if count > 0 else float("inf")
 
-def get_profile(tree_node: TreeNode, cldf: CLDFRepository, lexstat_model: GlobalLexstatModel, concept: str) -> Profile:
+def get_profile(tree_node: TreeNode, cldf: CLDFRepository, lexstat_model: GlobalLexstatModel, concept: str,
+                 collect_operation_counts: bool = False) -> tuple[Profile, Counter]:
+    counts = Counter()
 
     if tree_node.is_leaf():
         lang_name = tree_node.name
         word = cldf.find_word(lang_name, concept)
         if word is None:
-            return Profile.from_single_word((), lang_name)
+            return Profile.from_single_word((), lang_name), counts
         form = word.form
-        return Profile.from_single_word(form, lang_name)
+        return Profile.from_single_word(form, lang_name), counts
 
-    left_profile = get_profile(tree_node.left, cldf, lexstat_model, concept)
-    right_profile = get_profile(tree_node.right, cldf, lexstat_model, concept)
+    left_profile, left_counts = get_profile(tree_node.left, cldf, lexstat_model, concept, collect_operation_counts)
+    right_profile, right_counts = get_profile(tree_node.right, cldf, lexstat_model, concept, collect_operation_counts)
+    counts.update(left_counts)
+    counts.update(right_counts)
 
-    profile, _, _, _, _ = profile_alignment_algorithm.align_profiles(left_profile, right_profile, False, False, None, lexstat_model)
+    op_counter = counts if collect_operation_counts else None
+    profile, _, _, _, _ = profile_alignment_algorithm.align_profiles(
+        left_profile, right_profile, False, False, None, lexstat_model, op_counter=op_counter
+    )
 
-    return profile
+    return profile, counts

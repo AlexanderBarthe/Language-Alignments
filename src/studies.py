@@ -6,6 +6,7 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
+from narwhals import DataFrame
 from tqdm import tqdm
 
 from cldf_repo import CLDFRepository
@@ -235,10 +236,29 @@ def find_sound_equivalences(cldf: CLDFRepository):
 
     concepts = cldf.get_usable_concepts()
 
-    profiles, _ = language_tree.build(cldf, concepts, True, True)
+    profiles, _, operation_counts = language_tree.build(cldf, concepts, True, True, collect_operation_counts=True)
 
     sound_ratio = _analyze_sound_matches(profiles)
     print(sound_ratio.to_string(index=False))
+    _print_top_matches(sound_ratio, 100)
+
+    # Alignment operation output
+
+    total_operation_counts = Counter()
+    for counts in operation_counts.values():
+        total_operation_counts.update(counts)
+
+    rows = []
+    for operation in ["Match", "Insertion", "Deletion", "Contraction", "Expansion", "Metathesis"]:
+        count = int(total_operation_counts.get(operation, 0))
+        rows.append((operation, count))
+    rows.append(("Gap", int(total_operation_counts.get("Insertion", 0) + total_operation_counts.get("Deletion", 0))))
+    rows.append(("Length-variation", int(total_operation_counts.get("Contraction", 0) + total_operation_counts.get("Expansion", 0))))
+
+    operation_df = pd.DataFrame(rows, columns=["operation", "count"])
+    print()
+    print("Alignment operation usage across all compared concepts:")
+    print(operation_df.to_string(index=False))
 
 def _analyze_sound_matches(profiles: list[Profile]):
 
@@ -285,6 +305,13 @@ def _analyze_sound_matches(profiles: list[Profile]):
 
     return matches.div(maximum, axis=0).fillna(0)
 
+def _print_top_matches(sound_matches, top_n: int = 100):
+    top = (
+        sound_matches.stack()
+        .nlargest(top_n)
+        .rename_axis(["row", "col"])
+        .reset_index(name="value")
+    )
 
-
+    print(top.to_string(index=False))
 

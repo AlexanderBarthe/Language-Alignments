@@ -32,10 +32,10 @@ def main():
 
     # print(studies.get_simple_alignment_success_rate(cldf))
 
-    studies.test_tree_stability(cldf_blumpanotacana, print_tree=True)
+    #studies.test_tree_stability(cldf_blumpanotacana, print_tree=True)
     studies.find_sound_equivalences(cldf_blumpanotacana)
 
-    studies.test_tree_stability(cldf_northperu, print_tree=True)
+    #studies.test_tree_stability(cldf_northperu, print_tree=True)
     studies.find_sound_equivalences(cldf_northperu)
 
     return
