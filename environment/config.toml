@@ -14,9 +14,9 @@ metathesis = "S"
 
 [penalties]
 gap = -3.0
-metathesis = -2.0
+metathesis = -1.25
 metathesis_extend = -1.25
-fusion = -4.0
+fusion = -3.0
 
 [clustering.defaults]
 hierarchical_tree_cutoff = 0.4
