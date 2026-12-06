@@ -172,6 +172,8 @@ def build_new_profile(traceback_matrix: TracebackMatrix, profile1: Profile, prof
                             column(current_i if anchor_first else None, current_j - 1)])
         elif kind == "metathesis":
             count("Metathesis")
+            half = length // 2
+            profile2.swap_columns(current_j - length + 1, current_j - half + 1, half)
             columns.extend(column(current_i - k, current_j - k) for k in range(length))
         current_i -= di
         current_j -= dj

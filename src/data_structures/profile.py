@@ -37,6 +37,18 @@ class Profile:
     def get_columns(self) -> list[ProfileColumn]:
         return [self.get_column(col_idx) for col_idx in range(self.width)]
 
+    def swap_columns(self, first: int, second: int, length: int = 1) -> None:
+        # Swap two equal-length blocks of columns starting at 'first' and 'second'
+        if length <= 0:
+            return
+        if first < 0 or second < 0 or max(first, second) + length > self.width:
+            raise ValueError("column range out of bounds")
+
+        for chars in self.rows.values():
+            for offset in range(length):
+                a, b = first + offset, second + offset
+                chars[a], chars[b] = chars[b], chars[a]
+
     def append_column(self, chars: list[str]):
         if len(chars) != self.height:
             raise ValueError("token count must match profile height")
@@ -52,7 +64,6 @@ class Profile:
             char_list.insert(0, char)
 
     def insert_front_lang_sensitive(self, mapped_chars: dict[str, str]):
-        # o(1) lookups instead of iterating
         if any(lang not in mapped_chars for lang in self.rows):
             raise ValueError("not all langs in input map")
 
@@ -60,7 +71,6 @@ class Profile:
             char_list.insert(0, mapped_chars[lang])
 
     def update_row(self, lang_name: str, new_chars: list[str]):
-        # instant access, no loops or shadowing bugs
         if lang_name not in self.rows:
             raise ValueError(f"language {lang_name} not found")
 

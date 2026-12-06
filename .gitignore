@@ -17,3 +17,4 @@ languages/
 logs.txt
 *.log
 cache/
+clustering_evaluation_results.csv

@@ -6,7 +6,6 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
-from narwhals import DataFrame
 from tqdm import tqdm
 
 from cldf_repo import CLDFRepository
@@ -242,7 +241,7 @@ def find_sound_equivalences(cldf: CLDFRepository):
     print(sound_ratio.to_string(index=False))
     _print_top_matches(sound_ratio, 100)
 
-    # Alignment operation output
+    # Alignment operation frequency
 
     total_operation_counts = Counter()
     for counts in operation_counts.values():
