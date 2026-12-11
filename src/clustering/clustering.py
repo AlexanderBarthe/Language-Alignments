@@ -8,7 +8,7 @@ from sklearn.cluster import HDBSCAN, AffinityPropagation
 from sklearn_extra.cluster import KMedoids
 
 
-def run_dynamic_tree_clustering(df_matrix: pd.DataFrame, min_cluster_size: int = 2, method: str = 'average') -> tuple[pd.DataFrame, np.ndarray]:
+def run_dynamic_tree_clustering(df_matrix: pd.DataFrame, min_cluster_size: int = 2, method: str = 'average', deep_split = 2) -> tuple[pd.DataFrame, np.ndarray]:
     condensed_distances = squareform(df_matrix.values, checks=False)
     tree = linkage(condensed_distances, method=method)
 
@@ -17,7 +17,7 @@ def run_dynamic_tree_clustering(df_matrix: pd.DataFrame, min_cluster_size: int =
         link=tree,
         distM=df_matrix.values,
         minClusterSize=min_cluster_size,
-        deepSplit=2,
+        deepSplit= deep_split,
         pamStage=False
     )
 
@@ -30,9 +30,9 @@ def run_dynamic_tree_clustering(df_matrix: pd.DataFrame, min_cluster_size: int =
     return results_df, tree
 
 
-def run_hdbscan_clustering(df_matrix: pd.DataFrame, min_cluster_size: int = 2) -> pd.DataFrame:
+def run_hdbscan_clustering(df_matrix: pd.DataFrame, min_cluster_size: int = 2, min_samples = 2) -> pd.DataFrame:
 
-    hdbscan = HDBSCAN(min_cluster_size=min_cluster_size, metric='precomputed')
+    hdbscan = HDBSCAN(min_cluster_size=min_cluster_size, metric='precomputed', min_samples=min_samples, copy=False)
     cluster_labels = hdbscan.fit_predict(df_matrix.values)
 
     results_df = df_matrix.index.to_frame(index=False)
@@ -43,7 +43,7 @@ def run_hdbscan_clustering(df_matrix: pd.DataFrame, min_cluster_size: int = 2) -
 
 def run_infomap_clustering(df_matrix: pd.DataFrame, dist_threshold: float = 0.5) -> pd.DataFrame:
 
-    im = Infomap(silent=True)
+    im = Infomap(silent=True, seed=101)
     dist_matrix = df_matrix.values
     n_nodes = dist_matrix.shape[0]
 
@@ -54,13 +54,12 @@ def run_infomap_clustering(df_matrix: pd.DataFrame, dist_threshold: float = 0.5)
                 similarity_weight = 1.0 / (1.0 + dist)
                 im.add_link(i, j, similarity_weight)
 
-    im.run()
+    result = im.run()
 
-    # extract node module ids
     labels = np.full(n_nodes, -1)
-    for node in im.tree:
-        if node.is_leaf:
-            labels[node.node_id] = node.module_id
+
+    for node_id, module_id in result.modules().items():
+        labels[node_id] = module_id
 
     results_df = df_matrix.index.to_frame(index=False)
     results_df['Cluster_ID'] = labels
@@ -93,7 +92,10 @@ def run_affinity_propagation_clustering(df_matrix: pd.DataFrame, damping: float 
 
 
 def get_cluster_count(results_df: pd.DataFrame) -> int:
-    return results_df['Cluster_ID'].nunique()
+    return results_df.loc[
+        results_df['Cluster_ID'] >= 0,
+        'Cluster_ID'
+    ].nunique()
 
 
 def get_entries_from_cluster(results_df: pd.DataFrame, cluster_id: int) -> pd.DataFrame:
@@ -102,7 +104,7 @@ def get_entries_from_cluster(results_df: pd.DataFrame, cluster_id: int) -> pd.Da
 
 def calculate_cluster_impurity(clustered_df: pd.DataFrame) -> float:
     # calculate ratio of minority concepts within each valid cluster
-    valid_df = clustered_df[clustered_df['Cluster_ID'] != -1]
+    valid_df = clustered_df[clustered_df['Cluster_ID'] >= 0]
 
     if valid_df.empty:
         return 1.0
@@ -120,4 +122,4 @@ def calculate_noise_ratio(results_df: pd.DataFrame) -> float:
     if results_df.empty:
         return 0.0
 
-    return float((results_df['Cluster_ID'] == -1).mean())
+    return float((results_df['Cluster_ID'] <= -1).mean())

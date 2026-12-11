@@ -11,10 +11,7 @@ def evaluate_clustering(results_df: pd.DataFrame) -> tuple[float, float, float, 
     # evaluate cluster metrics and compute unified loss
     noise_ratio = clustering.calculate_noise_ratio(results_df)
 
-    if noise_ratio == 1.0:
-        return 1.0, 1.0, 1.0, 1.0
-
-    valid_df = results_df[results_df['Cluster_ID'] != -1]
+    valid_df = results_df[results_df['Cluster_ID'] >= 0]
     valid_cluster_count = valid_df['Cluster_ID'].nunique()
     fragmentation_penalty = valid_cluster_count / len(valid_df) if len(valid_df) > 0 else 1.0
 
@@ -48,11 +45,12 @@ def create_unified_objective(sequences, algo_name: str, opt_alignment: bool, opt
         # handle clustering algorithms and their hyperparameters
         if algo_name == 'hdbscan':
             # min_cluster_size is fixed to 2 by linguistic logic
-            results_df = clustering.run_hdbscan_clustering(df_matrix, min_cluster_size=2)
+            min_samples = trial.suggest_int('MIN_SAMPLES', 1, 10)
+            results_df = clustering.run_hdbscan_clustering(df_matrix, min_cluster_size=2, min_samples = min_samples)
 
         elif algo_name == 'dynamic_tree':
             deep_split = trial.suggest_int('DEEP_SPLIT', 0, 4) if opt_clustering else 2
-            results_df, _ = clustering.run_dynamic_tree_clustering(df_matrix, min_cluster_size=2, method='average')
+            results_df, _ = clustering.run_dynamic_tree_clustering(df_matrix, min_cluster_size=2, method='average', deep_split=deep_split)
 
         elif algo_name == 'infomap':
             threshold = trial.suggest_float('DIST_THRESH', 0.1, 0.9) if opt_clustering else 0.5

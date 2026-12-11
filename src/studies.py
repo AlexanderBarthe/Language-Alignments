@@ -10,6 +10,7 @@ from tqdm import tqdm
 
 from cldf_repo import CLDFRepository
 from clustering import neighbor_joining
+from clustering.clustering import run_infomap_clustering
 from config import CONFIG
 from data_structures import guide_tree
 from data_structures.models import WordForm, WordTuple
@@ -313,4 +314,121 @@ def _print_top_matches(sound_matches, top_n: int = 100):
     )
 
     print(top.to_string(index=False))
+
+
+def get_language_similarity(
+    cldf: CLDFRepository,
+    dist_threshold: float = 0.5,
+    top_n: int = 20,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    words_by_concept = cldf.get_words_grouped_by_concept()
+
+    scored_languages = set()
+    for words in words_by_concept.values():
+        for word in words:
+            scored_languages.add(word.language)
+
+    all_languages = sorted(scored_languages)
+    shared = pd.DataFrame(0, index=all_languages, columns=all_languages, dtype=int)
+    cooccurrence = pd.DataFrame(0, index=all_languages, columns=all_languages, dtype=int)
+
+    concept_items = list(words_by_concept.items())
+    for concept, words in tqdm(concept_items, desc="Scoring concept clusters"):
+        if len(words) == 0:
+            continue
+
+        df_matrix = match_evaluator.match_every_to_distance(words)
+        if len(df_matrix) <= 1:
+            clustered = df_matrix.index.to_frame(index=False)
+            clustered["Cluster_ID"] = 0
+        else:
+            clustered = run_infomap_clustering(df_matrix, dist_threshold=dist_threshold)
+
+        labels_by_language = {}
+        for language, cluster_id in zip(clustered["Language"], clustered["Cluster_ID"]):
+            language_name = str(language)
+            cluster_value = int(cluster_id)
+            if cluster_value == -1:
+                continue
+            if language_name not in labels_by_language:
+                labels_by_language[language_name] = set()
+            labels_by_language[language_name].add(cluster_value)
+
+        present_languages = []
+        for word in words:
+            language_name = str(word.language)
+            if language_name not in present_languages:
+                present_languages.append(language_name)
+        present_languages.sort()
+
+        for i, lang_i in enumerate(present_languages):
+            cooccurrence.loc[lang_i, lang_i] += 1
+            shared.loc[lang_i, lang_i] += 1
+
+            if lang_i in labels_by_language:
+                labels_i = labels_by_language[lang_i]
+            else:
+                labels_i = set()
+
+            for lang_j in present_languages[i + 1:]:
+                cooccurrence.loc[lang_i, lang_j] += 1
+                cooccurrence.loc[lang_j, lang_i] += 1
+
+                if lang_j in labels_by_language:
+                    labels_j = labels_by_language[lang_j]
+                else:
+                    labels_j = set()
+
+                if len(labels_i) > 0 and len(labels_j) > 0:
+                    if not labels_i.isdisjoint(labels_j):
+                        shared.loc[lang_i, lang_j] += 1
+                        shared.loc[lang_j, lang_i] += 1
+
+    similarity = pd.DataFrame(0.0, index=all_languages, columns=all_languages, dtype=float)
+    for lang_i in all_languages:
+        for lang_j in all_languages:
+            count = cooccurrence.loc[lang_i, lang_j]
+            if count > 0:
+                similarity.loc[lang_i, lang_j] = shared.loc[lang_i, lang_j] / count
+            else:
+                similarity.loc[lang_i, lang_j] = 0.0
+    for i in range(len(all_languages)):
+        similarity.iat[i, i] = 1.0
+
+    distance = 1.0 - similarity
+    for i in range(len(all_languages)):
+        distance.iat[i, i] = 0.0
+
+    print("Full language distance matrix (1 - shared-cluster ratio):")
+    print(distance.round(4).to_string())
+    print()
+
+    pairs = []
+    for i, lang_i in enumerate(all_languages):
+        for lang_j in all_languages[i + 1:]:
+            pair = {
+                "language_a": lang_i,
+                "language_b": lang_j,
+                "similarity": float(similarity.loc[lang_i, lang_j]),
+                "distance": float(distance.loc[lang_i, lang_j]),
+                "shared_concepts": int(shared.loc[lang_i, lang_j]),
+                "cooccurring_concepts": int(cooccurrence.loc[lang_i, lang_j]),
+            }
+            pairs.append(pair)
+
+    top_pairs = pd.DataFrame(pairs)
+    if len(top_pairs) > 0:
+        top_pairs = top_pairs.sort_values(
+            by=["similarity", "cooccurring_concepts", "language_a", "language_b"],
+            ascending=[False, False, True, True],
+        )
+        top_pairs = top_pairs.head(top_n).reset_index(drop=True)
+
+    print("Top " + str(len(top_pairs)) + " most similar language pairs:")
+    if len(top_pairs) > 0:
+        print(top_pairs.round(4).to_string(index=False))
+    else:
+        print("No language pairs found.")
+
+    return distance, top_pairs
 

@@ -18,7 +18,7 @@ from src.data_structures.models import (
 
 
 class CLDFRepository:
-    def __init__(self, dataset: Dataset, preload_caches: bool = True):
+    def __init__(self, dataset: Dataset, preload_caches: bool = True, min_concept_coverage: float | None = None):
         self.dataset = dataset
 
         # internal cache dictionaries for o(1) lookups
@@ -28,7 +28,11 @@ class CLDFRepository:
         self._concept_name_to_id: dict[str, ConceptId] = {}
         self._usable_concept_ids: set[ConceptId] = set()
 
-        self.min_concept_coverage = CONFIG['cldf']['min_concept_coverage']
+        if min_concept_coverage is not None:
+            self.min_concept_coverage = min_concept_coverage
+        else:
+            self.min_concept_coverage = CONFIG['cldf']['min_concept_coverage']
+
         if not 0.0 <= self.min_concept_coverage <= 1.0:
             self.min_concept_coverage = 0.9
 
